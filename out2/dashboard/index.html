@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Token Radar v3 — pre-token launch radar, every term tested held-out twice</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<a class="skip" href="#board">Skip to the board</a>
+<header class="mast">
+  <div class="mast-in">
+    <div class="brand"><span class="dot" aria-hidden="true"></span><span>TOKEN RADAR <b>v3</b></span></div>
+    <p class="mast-meta" id="mastMeta"></p>
+  </div>
+  <h1>Which pre-token protocol is worth farming next?</h1>
+  <p class="lede">Every one of the snapshot&rsquo;s 758 protocols sits in exactly one named lane. Launch odds come from the peers&rsquo; own record &mdash; 416 launched against 342 still waiting &mdash; and every term in the model was fitted and then tested on two held-out splits before it was allowed in. Nothing here is a hardcoded list of names.</p>
+</header>
+<main class="shell">
+  <section class="strip" id="strip" aria-label="Integrity strip"></section>
+  <section class="lanes" id="lanes" aria-label="Lanes"></section>
+  <section class="picks" id="picks" aria-label="Top picks"></section>
+  <section class="controls" aria-label="Board controls">
+    <div class="field"><label for="q">Search</label><input id="q" type="search" placeholder="Protocol name or slug" autocomplete="off"></div>
+    <div class="field"><label for="lane">Lane</label><select id="lane"></select></div>
+    <div class="field"><label for="cat">Category</label><select id="cat"></select></div>
+    <div class="field"><label for="chain">Chain</label><select id="chain"></select></div>
+    <div class="field"><label for="sort">Sort by</label><select id="sort">
+      <option value="implied">Implied value</option>
+      <option value="p">Launch odds</option>
+      <option value="tvl">TVL</option>
+      <option value="age">Age</option>
+      <option value="name">Name</option>
+    </select></div>
+    <label class="check"><input type="checkbox" id="preOnly" checked> Pre-token only</label>
+    <p class="count" id="count"></p>
+  </section>
+  <section class="panel" id="board" tabindex="-1">
+    <div class="table-wrap"><table>
+      <thead><tr>
+        <th><button data-sort="rank">Rank</button></th>
+        <th><button data-sort="name">Protocol</button></th>
+        <th><button data-sort="cat">Category</button></th>
+        <th><button data-sort="tvl">TVL</button></th>
+        <th><button data-sort="growth">7d</button></th>
+        <th><button data-sort="age">Age</button></th>
+        <th><button data-sort="p">Launch odds</button></th>
+        <th><button data-sort="implied">Implied value</button></th>
+        <th><button data-sort="verdict">Verdict</button></th>
+      </tr></thead>
+      <tbody id="rows"></tbody>
+    </table></div>
+    <p class="empty" id="empty" hidden>No protocol matches this filter.</p>
+  </section>
+  <section class="method" id="method" aria-label="Methodology and validation"></section>
+</main>
+<aside class="detail" id="detail" hidden aria-label="Protocol detail"></aside>
+<script src="../data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
