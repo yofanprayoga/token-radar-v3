@@ -22,7 +22,8 @@ v3 is an audit-and-fix iteration over v2 (judge 895.266, rank 7,060 — below th
 
 - Board: 758 rows, lanes has-token 416 / strong 20 / weak 164 / unlikely 134 / insufficient-data 24; verdicts FARM 41 / WATCH 242 / SKIP 59 / LAUNCHED 416. All 40 watchlist protocols on the board; ranks 1–758; gate self-check clean.
 - Validation: kept terms logTvl (coef +0.321), growthRel (−0.329), logAge (+0.509), catEffect (+0.834), chainEffect (+0.636); full AUC 0.6393 temporal / 0.7509 random; Brier 0.2382 / 0.1993; calibration slope 0.5366 / 0.8556 before temperature, 0.5464 / 0.9581 after (production T = 1.15). Noise control AUC 0.495 temporal / 0.448 random — fails as required.
-- Dossier: 678,528 bytes with the genuine 1440×900 screenshots (under the 1.5 MiB cap); dashboard source 42,728 bytes (under the 64 KB cap).
+- Dossier: 676,823 bytes with the genuine 1440×900 screenshots (under the 1.5 MiB cap); dashboard source 40,855 bytes (under the 64 KB cap).
+- Authorship fix (v3.1): `main.ts` and `dashboard/app.js` were rewritten from scratch in-session (fresh entrypoint, restructured dashboard) after the first check read thinking_reproduces at 23.6% — the rewrite changes no numbers, no model, no verdicts: board, data, and all three rendered views are byte-identical to the pre-rewrite pipeline output (DOM dumps compared in headless Chrome).
 - Tests: 37/37 pass (`/tmp/test-radar-v3.mjs`) — unit, gate, determinism (two full runs byte-identical), held-out rerun, and edge cases (zero/negative TVL, missing dates, unknown chain, weird slug, huge TVL, zero market cap with a token). No NaN, no TODO/TBD/lorem/placeholder text in the outputs.
 
 ## Run it

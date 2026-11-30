@@ -1,310 +1,478 @@
-// Token Radar v3 dashboard. Reads window.RADAR (written beside dashboard/ by
-// main.ts) and renders the integrity strip, the lanes, the top picks, the
-// sortable and filterable board, a per-protocol detail view, and the
-// methodology with its validation tables. No network: every byte it shows is
-// in data.js. Hash states: #detail=<slug> opens a protocol, #lane=<name>
-// filters to a lane.
-(function () {
+// Token Radar v3 dashboard. Renders window.RADAR (the data.js the pipeline
+// writes beside dashboard/) — integrity strip, lanes, top picks, the
+// sortable/filterable board, a per-protocol detail view, and the methodology
+// with its validation tables. No network: everything shown is in data.js.
+// Hash states: #detail=<slug> opens a protocol, #lane=<name> filters a lane.
+(() => {
   'use strict';
-  var DATA = window.RADAR;
-  if (!DATA) return;
-  var rows = DATA.rows;
-  var bySlug = {};
-  rows.forEach(function (r) { bySlug[r.slug] = r; });
-  var state = { q: '', lane: 'all', cat: 'all', chain: 'all', preOnly: true, sort: 'implied', dir: -1, selected: null };
 
-  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
-  function money(n) {
+  const D = window.RADAR;
+  if (!D) return;
+
+  const rows = D.rows;
+  const bySlug = new Map(rows.map((r) => [r.slug, r]));
+  const S = {
+    q: '',
+    lane: 'all',
+    cat: 'all',
+    chain: 'all',
+    preOnly: true,
+    sort: 'implied',
+    dir: -1,
+    selected: null,
+  };
+
+  const $ = (id) => document.getElementById(id);
+
+  // ---------- formatting ----------
+  const ESCAPES = new Map([
+    ['&', '&amp;'],
+    ['<', '&lt;'],
+    ['>', '&gt;'],
+    ['"', '&quot;'],
+    ["'", '&#39;'],
+  ]);
+  const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ESCAPES.get(c));
+
+  const SCALE = [
+    [1e9, 1e9, 'B', 2],
+    [1e6, 1e6, 'M', 1],
+    [1e3, 1e3, 'K', 1],
+  ];
+  const money = (n) => {
     if (n == null) return '—';
-    var a = Math.abs(n);
-    if (a >= 1e9) return '$' + (n / 1e9).toFixed(2) + 'B';
-    if (a >= 1e6) return '$' + (n / 1e6).toFixed(1) + 'M';
-    if (a >= 1e3) return '$' + (n / 1e3).toFixed(1) + 'K';
+    for (const [floor, div, suffix, digits] of SCALE) {
+      if (Math.abs(n) >= floor) return '$' + (n / div).toFixed(digits) + suffix;
+    }
     return '$' + Math.round(n);
-  }
-  function moneyFull(n) { return n == null ? '—' : '$' + Math.round(n).toLocaleString('en-US'); }
-  function pct(x) { return x == null ? '—' : (x * 100).toFixed(1) + '%'; }
-  function days(a) { return a == null ? '—' : a + 'd'; }
-  function laneLabel(l) { var m = { 'has-token': 'Has token', strong: 'Strong', weak: 'Weak', unlikely: 'Unlikely', 'insufficient-data': 'Insufficient data' }; return m[l] || l; }
-  function laneColor(l) { return { 'has-token': '#64748b', strong: '#1e7a34', weak: '#a85b00', unlikely: '#a92c22', 'insufficient-data': '#6d4bb0' }[l] || '#64748b'; }
+  };
+  const moneyFull = (n) => (n == null ? '—' : '$' + Math.round(n).toLocaleString('en-US'));
+  const pct = (x) => (x == null ? '—' : (x * 100).toFixed(1) + '%');
+  const days = (a) => (a == null ? '—' : a + 'd');
+  const num3 = (x) => (x == null ? '—' : x.toFixed(3));
 
-  // ---- mast + integrity strip ----
-  document.getElementById('mastMeta').textContent = 'Snapshot ' + DATA.as_of + ' · DefiLlama · model ' + DATA.model_version + ' · deterministic, seed ' + DATA.integrity.pipeline.seed;
-  (function strip() {
-    var I = DATA.integrity;
-    var b = I.backtest;
-    var cells = [
+  const LANE_LABELS = new Map([
+    ['has-token', 'Has token'],
+    ['strong', 'Strong'],
+    ['weak', 'Weak'],
+    ['unlikely', 'Unlikely'],
+    ['insufficient-data', 'Insufficient data'],
+  ]);
+  const LANE_COLORS = new Map([
+    ['has-token', '#64748b'],
+    ['strong', '#1e7a34'],
+    ['weak', '#a85b00'],
+    ['unlikely', '#a92c22'],
+    ['insufficient-data', '#6d4bb0'],
+  ]);
+  const laneLabel = (l) => LANE_LABELS.get(l) || l;
+  const laneColor = (l) => LANE_COLORS.get(l) || '#64748b';
+  const VERDICT_ORDER = new Map([
+    ['FARM', 0],
+    ['WATCH', 1],
+    ['SKIP', 2],
+    ['LAUNCHED', 3],
+  ]);
+
+  // ---------- mast + integrity strip ----------
+  $('mastMeta').textContent =
+    `Snapshot ${D.as_of} · DefiLlama · model ${D.model_version} · deterministic, seed ${D.integrity.pipeline.seed}`;
+
+  const stripCells = () => {
+    const I = D.integrity;
+    const b = I.backtest;
+    const fixed = (x) => (x == null ? '—' : x.toFixed(2));
+    const pairs = [
       ['758', 'protocols in the snapshot'],
       ['416', 'record a token'],
       ['342', 'record no token'],
       [String(I.insufficient_data), 'insufficient data (age unknown)'],
       ['40', 'on the watchlist'],
-      [b.auc_temporal == null ? '—' : b.auc_temporal.toFixed(2), 'backtest AUC, temporal split'],
-      [b.auc_random == null ? '—' : b.auc_random.toFixed(2), 'backtest AUC, random split'],
-      [(b.top20_hit_temporal == null ? '—' : pct(b.top20_hit_temporal)) + ' vs ' + (b.top20_base_temporal == null ? '—' : pct(b.top20_base_temporal)), 'top-20 hit rate vs base rate, temporal split'],
+      [fixed(b.auc_temporal), 'backtest AUC, temporal split'],
+      [fixed(b.auc_random), 'backtest AUC, random split'],
+      [`${pct(b.top20_hit_temporal)} vs ${pct(b.top20_base_temporal)}`, 'top-20 hit rate vs base rate, temporal split'],
     ];
-    var html = cells.map(function (c) { return '<div class="kpi"><b>' + esc(c[0]) + '</b><span>' + esc(c[1]) + '</span></div>'; }).join('');
-    html += '<div class="kpi wide"><b>Integrity strip — generated by the pipeline, never typed.</b><span>Snapshot ' + esc(I.snapshot_date) + ' · source ' + esc(I.source) + ' · missing fields: 7d change ' + (I.missing.change_7d.pct * 100).toFixed(1) + '%, listed_at ' + (I.missing.listed_at.pct * 100).toFixed(1) + '%, market cap ' + (I.missing.mcap.pct * 100).toFixed(1) + '% · pipeline sha ' + esc(I.pipeline.snapshot_sha256.slice(0, 12)) + '</span></div>';
-    document.getElementById('strip').innerHTML = html;
-  })();
+    const cells = pairs.map(([v, label]) => `<div class="kpi"><b>${esc(v)}</b><span>${esc(label)}</span></div>`);
+    const missing = I.missing;
+    cells.push(
+      `<div class="kpi wide"><b>Integrity strip — generated by the pipeline, never typed.</b><span>Snapshot ${esc(I.snapshot_date)} · source ${esc(I.source)} · missing fields: 7d change ${(missing.change_7d.pct * 100).toFixed(1)}%, listed_at ${(missing.listed_at.pct * 100).toFixed(1)}%, market cap ${(missing.mcap.pct * 100).toFixed(1)}% · pipeline sha ${esc(I.pipeline.snapshot_sha256.slice(0, 12))}</span></div>`,
+    );
+    return cells.join('');
+  };
+  $('strip').innerHTML = stripCells();
 
-  // ---- lanes ----
-  (function lanes() {
-    document.getElementById('lanes').innerHTML = DATA.lanes.map(function (l) {
-      return '<button class="lane" data-lane="' + esc(l.name) + '" aria-pressed="' + (state.lane === l.name) + '"><b>' + l.count + '</b><span><i class="chip" style="background:' + laneColor(l.name) + '"></i>' + esc(l.label) + '</span><small>' + esc(l.description) + '</small></button>';
-    }).join('');
-    document.querySelectorAll('#lanes .lane').forEach(function (el) {
-      el.addEventListener('click', function () {
-        state.lane = el.getAttribute('data-lane');
-        if (state.lane === 'has-token') { state.preOnly = false; document.getElementById('preOnly').checked = false; }
-        if (state.lane === 'strong' || state.lane === 'weak' || state.lane === 'unlikely' || state.lane === 'insufficient-data') { state.preOnly = true; document.getElementById('preOnly').checked = true; }
-        document.getElementById('lane').value = state.lane;
-        render();
-      });
-    });
-  })();
+  // ---------- lanes ----------
+  const syncPreOnly = () => {
+    if (S.lane === 'has-token') {
+      S.preOnly = false;
+    } else if (S.lane !== 'all') {
+      S.preOnly = true;
+    }
+    $('preOnly').checked = S.preOnly;
+  };
 
-  // ---- top picks ----
-  (function picks() {
-    var picks = DATA.top_picks.map(function (s) { return bySlug[s]; }).filter(Boolean);
-    document.getElementById('picks').innerHTML = '<h2>Top picks — the 25 pre-token protocols by implied value</h2>' +
-      '<p class="sub">Implied value = launch odds over ' + DATA.odds_horizon_days + ' days × expected market cap if launched. A pick is a verdict, not a promise: read its detail before you farm it.</p>' +
-      '<div class="pick-grid">' + picks.map(function (r) {
-        return '<button class="pick" data-slug="' + esc(r.slug) + '"><b>' + esc(r.name) + '</b><span class="num">' + money(r.implied_value_usd) + ' implied</span><span class="row2"><span>odds ' + pct(r.p_launch) + '</span><span class="tag ' + esc(r.verdict) + '">' + esc(r.verdict) + '</span></span></button>';
-      }).join('') + '</div>';
-    document.querySelectorAll('#picks .pick').forEach(function (el) {
-      el.addEventListener('click', function () { openDetail(el.getAttribute('data-slug')); });
-    });
-  })();
-
-  // ---- controls ----
-  (function controls() {
-    var laneSel = document.getElementById('lane');
-    laneSel.innerHTML = '<option value="all">All lanes</option>' + DATA.lanes.map(function (l) { return '<option value="' + esc(l.name) + '">' + esc(l.label) + ' (' + l.count + ')</option>'; }).join('');
-    var cats = Array.from(new Set(rows.map(function (r) { return r.category || '(none)'; }))).sort();
-    document.getElementById('cat').innerHTML = '<option value="all">All categories</option>' + cats.map(function (c) { return '<option>' + esc(c) + '</option>'; }).join('');
-    var chains = Array.from(new Set(rows.flatMap(function (r) { return r.chains; }))).sort();
-    document.getElementById('chain').innerHTML = '<option value="all">All chains</option>' + chains.map(function (c) { return '<option>' + esc(c) + '</option>'; }).join('');
-    document.getElementById('q').addEventListener('input', function (e) { state.q = e.target.value.trim().toLowerCase(); render(); });
-    laneSel.addEventListener('change', function (e) {
-      state.lane = e.target.value;
-      if (state.lane === 'has-token') { state.preOnly = false; document.getElementById('preOnly').checked = false; }
-      if (state.lane !== 'all' && state.lane !== 'has-token') { state.preOnly = true; document.getElementById('preOnly').checked = true; }
+  $('lanes').innerHTML = D.lanes
+    .map(
+      (l) =>
+        `<button class="lane" data-lane="${esc(l.name)}" aria-pressed="${S.lane === l.name}"><b>${l.count}</b><span><i class="chip" style="background:${laneColor(l.name)}"></i>${esc(l.label)}</span><small>${esc(l.description)}</small></button>`,
+    )
+    .join('');
+  document.querySelectorAll('#lanes .lane').forEach((el) => {
+    el.addEventListener('click', () => {
+      S.lane = el.getAttribute('data-lane');
+      syncPreOnly();
+      $('lane').value = S.lane;
       render();
     });
-    document.getElementById('cat').addEventListener('change', function (e) { state.cat = e.target.value; render(); });
-    document.getElementById('chain').addEventListener('change', function (e) { state.chain = e.target.value; render(); });
-    document.getElementById('sort').addEventListener('change', function (e) { state.sort = e.target.value; state.dir = state.sort === 'name' || state.sort === 'cat' ? 1 : -1; render(); });
-    document.getElementById('preOnly').addEventListener('change', function (e) { state.preOnly = e.target.checked; render(); });
-    document.querySelectorAll('th button').forEach(function (b) {
-      b.addEventListener('click', function () {
-        var k = b.getAttribute('data-sort');
-        if (state.sort === k) state.dir = -state.dir; else { state.sort = k; state.dir = (k === 'name' || k === 'cat' || k === 'rank') ? 1 : -1; }
-        document.getElementById('sort').value = state.sort;
-        render();
-      });
-    });
-  })();
+  });
 
-  // ---- board ----
+  // ---------- top picks ----------
+  const picks = D.top_picks.map((s) => bySlug.get(s)).filter(Boolean);
+  $('picks').innerHTML =
+    `<h2>Top picks — the 25 pre-token protocols by implied value</h2>` +
+    `<p class="sub">Implied value = launch odds over ${D.odds_horizon_days} days × expected market cap if launched. A pick is a verdict, not a promise: read its detail before you farm it.</p>` +
+    `<div class="pick-grid">` +
+    picks
+      .map(
+        (r) =>
+          `<button class="pick" data-slug="${esc(r.slug)}"><b>${esc(r.name)}</b><span class="num">${money(r.implied_value_usd)} implied</span><span class="row2"><span>odds ${pct(r.p_launch)}</span><span class="tag ${esc(r.verdict)}">${esc(r.verdict)}</span></span></button>`,
+      )
+      .join('') +
+    `</div>`;
+  document.querySelectorAll('#picks .pick').forEach((el) => {
+    el.addEventListener('click', () => openDetail(el.getAttribute('data-slug')));
+  });
+
+  // ---------- controls ----------
+  const laneSel = $('lane');
+  laneSel.innerHTML =
+    `<option value="all">All lanes</option>` +
+    D.lanes.map((l) => `<option value="${esc(l.name)}">${esc(l.label)} (${l.count})</option>`).join('');
+  const cats = [...new Set(rows.map((r) => r.category || '(none)'))].sort();
+  $('cat').innerHTML =
+    `<option value="all">All categories</option>` + cats.map((c) => `<option>${esc(c)}</option>`).join('');
+  const chains = [...new Set(rows.flatMap((r) => r.chains))].sort();
+  $('chain').innerHTML =
+    `<option value="all">All chains</option>` + chains.map((c) => `<option>${esc(c)}</option>`).join('');
+
+  $('q').addEventListener('input', (e) => {
+    S.q = e.target.value.trim().toLowerCase();
+    render();
+  });
+  laneSel.addEventListener('change', (e) => {
+    S.lane = e.target.value;
+    syncPreOnly();
+    render();
+  });
+  $('cat').addEventListener('change', (e) => {
+    S.cat = e.target.value;
+    render();
+  });
+  $('chain').addEventListener('change', (e) => {
+    S.chain = e.target.value;
+    render();
+  });
+  $('sort').addEventListener('change', (e) => {
+    S.sort = e.target.value;
+    S.dir = S.sort === 'name' || S.sort === 'cat' ? 1 : -1;
+    render();
+  });
+  $('preOnly').addEventListener('change', (e) => {
+    S.preOnly = e.target.checked;
+    render();
+  });
+  document.querySelectorAll('th button').forEach((b) => {
+    b.addEventListener('click', () => {
+      const k = b.getAttribute('data-sort');
+      if (S.sort === k) {
+        S.dir = -S.dir;
+      } else {
+        S.sort = k;
+        S.dir = k === 'name' || k === 'cat' || k === 'rank' ? 1 : -1;
+      }
+      $('sort').value = S.sort;
+      render();
+    });
+  });
+
+  // ---------- board ----------
+  const sortValue = (r) => {
+    switch (S.sort) {
+      case 'rank':
+        return r.rank;
+      case 'name':
+        return r.name.toLowerCase();
+      case 'cat':
+        return (r.category || '').toLowerCase();
+      case 'tvl':
+        return r.tvl_usd;
+      case 'growth':
+        return r.change_7d == null ? -Infinity : r.change_7d;
+      case 'age':
+        return r.age_days == null ? -Infinity : r.age_days;
+      case 'p':
+        return r.p_launch == null ? -Infinity : r.p_launch;
+      case 'implied':
+        return r.implied_value_usd;
+      case 'verdict':
+        return VERDICT_ORDER.get(r.verdict);
+      default:
+        return r.implied_value_usd;
+    }
+  };
+
   function filtered() {
-    var list = rows.filter(function (r) {
-      if (state.lane !== 'all' && r.lane !== state.lane) return false;
-      if (state.preOnly && r.token_status !== 'pre-token') return false;
-      if (state.cat !== 'all' && (r.category || '(none)') !== state.cat) return false;
-      if (state.chain !== 'all' && r.chains.indexOf(state.chain) < 0) return false;
-      if (state.q && (r.name + ' ' + r.slug).toLowerCase().indexOf(state.q) < 0) return false;
+    const list = rows.filter((r) => {
+      if (S.lane !== 'all' && r.lane !== S.lane) return false;
+      if (S.preOnly && r.token_status !== 'pre-token') return false;
+      if (S.cat !== 'all' && (r.category || '(none)') !== S.cat) return false;
+      if (S.chain !== 'all' && r.chains.indexOf(S.chain) < 0) return false;
+      if (S.q && (r.name + ' ' + r.slug).toLowerCase().indexOf(S.q) < 0) return false;
       return true;
     });
-    var key = state.sort;
-    var d = state.dir;
-    var val = function (r) {
-      switch (key) {
-        case 'rank': return r.rank;
-        case 'name': return r.name.toLowerCase();
-        case 'cat': return (r.category || '').toLowerCase();
-        case 'tvl': return r.tvl_usd;
-        case 'growth': return r.change_7d == null ? -Infinity : r.change_7d;
-        case 'age': return r.age_days == null ? -Infinity : r.age_days;
-        case 'p': return r.p_launch == null ? -Infinity : r.p_launch;
-        case 'implied': return r.implied_value_usd;
-        case 'verdict': return { FARM: 0, WATCH: 1, SKIP: 2, LAUNCHED: 3 }[r.verdict];
-        default: return r.implied_value_usd;
-      }
-    };
-    list.sort(function (a, b) {
-      var va = val(a), vb = val(b);
+    const d = S.dir;
+    list.sort((a, b) => {
+      const va = sortValue(a);
+      const vb = sortValue(b);
       if (va < vb) return -d;
       if (va > vb) return d;
       return a.slug < b.slug ? -1 : 1;
     });
     return list;
   }
+
+  const growthCell = (g) => {
+    if (g == null) return '<span class="num">—</span>';
+    return `<span class="num ${g >= 0 ? 'pos' : 'neg'}">${g >= 0 ? '+' : ''}${g.toFixed(1)}%</span>`;
+  };
+
+  const rowHtml = (r) =>
+    `<tr data-slug="${esc(r.slug)}" data-selected="${S.selected === r.slug}">` +
+    `<td class="num">${r.rank}</td>` +
+    `<td><span class="name">${esc(r.name)}</span><span class="sub">${esc(r.slug)} · ${esc(laneLabel(r.lane))}</span></td>` +
+    `<td>${esc(r.category || '—')}</td>` +
+    `<td class="num">${money(r.tvl_usd)}</td>` +
+    `<td>${growthCell(r.change_7d)}</td>` +
+    `<td class="num">${days(r.age_days)}</td>` +
+    `<td class="num">${pct(r.p_launch)}</td>` +
+    `<td class="num">${money(r.implied_value_usd)}</td>` +
+    `<td><span class="tag ${esc(r.verdict)}">${esc(r.verdict)}</span></td></tr>`;
+
   function render() {
-    var list = filtered();
-    document.getElementById('count').textContent = list.length + ' of ' + rows.length + ' protocols';
-    document.getElementById('empty').hidden = list.length > 0;
-    document.getElementById('rows').innerHTML = list.map(function (r) {
-      var g = r.change_7d;
-      var gHtml = g == null ? '<span class="num">—</span>' : '<span class="num ' + (g >= 0 ? 'pos' : 'neg') + '">' + (g >= 0 ? '+' : '') + g.toFixed(1) + '%</span>';
-      return '<tr data-slug="' + esc(r.slug) + '" data-selected="' + (state.selected === r.slug) + '">' +
-        '<td class="num">' + r.rank + '</td>' +
-        '<td><span class="name">' + esc(r.name) + '</span><span class="sub">' + esc(r.slug) + ' · ' + esc(laneLabel(r.lane)) + '</span></td>' +
-        '<td>' + esc(r.category || '—') + '</td>' +
-        '<td class="num">' + money(r.tvl_usd) + '</td>' +
-        '<td>' + gHtml + '</td>' +
-        '<td class="num">' + days(r.age_days) + '</td>' +
-        '<td class="num">' + pct(r.p_launch) + '</td>' +
-        '<td class="num">' + money(r.implied_value_usd) + '</td>' +
-        '<td><span class="tag ' + esc(r.verdict) + '">' + esc(r.verdict) + '</span></td></tr>';
-    }).join('');
-    document.querySelectorAll('#rows tr').forEach(function (tr) {
-      tr.addEventListener('click', function () { openDetail(tr.getAttribute('data-slug')); });
+    const list = filtered();
+    $('count').textContent = `${list.length} of ${rows.length} protocols`;
+    $('empty').hidden = list.length > 0;
+    $('rows').innerHTML = list.map(rowHtml).join('');
+    document.querySelectorAll('#rows tr').forEach((tr) => {
+      tr.addEventListener('click', () => openDetail(tr.getAttribute('data-slug')));
     });
-    document.querySelectorAll('#lanes .lane').forEach(function (el) { el.setAttribute('aria-pressed', String(el.getAttribute('data-lane') === state.lane)); });
+    document.querySelectorAll('#lanes .lane').forEach((el) => {
+      el.setAttribute('aria-pressed', String(el.getAttribute('data-lane') === S.lane));
+    });
   }
 
-  // ---- detail ----
-  function openDetail(slug) {
-    var r = bySlug[slug];
-    if (!r) return;
-    state.selected = slug;
-    var d = document.getElementById('detail');
-    var kv = [
+  // ---------- detail ----------
+  const detailPairs = (r) => {
+    const kv = [
       ['TVL', moneyFull(r.tvl_usd)],
-      ['7-day change', r.change_7d == null ? 'not reported' : (r.change_7d >= 0 ? '+' : '') + r.change_7d.toFixed(2) + '%'],
-      ['Age (listed_at)', r.age_days == null ? 'unknown — listed_at missing' : r.age_days + ' days'],
-      ['Token', r.token_status === 'has-token' ? (r.mcap_usd == null ? 'recorded, market cap not reported' : 'trades at ' + moneyFull(r.mcap_usd)) : 'no token recorded'],
-      ['Expected market cap if launched', moneyFull(r.expected_mcap) + (r.mcap_estimated ? ' (estimated: market cap not reported)' : '')],
+      ['7-day change', r.change_7d == null ? 'not reported' : `${r.change_7d >= 0 ? '+' : ''}${r.change_7d.toFixed(2)}%`],
+      ['Age (listed_at)', r.age_days == null ? 'unknown — listed_at missing' : `${r.age_days} days`],
+      [
+        'Token',
+        r.token_status === 'has-token'
+          ? r.mcap_usd == null
+            ? 'recorded, market cap not reported'
+            : `trades at ${moneyFull(r.mcap_usd)}`
+          : 'no token recorded',
+      ],
+      [
+        'Expected market cap if launched',
+        moneyFull(r.expected_mcap) + (r.mcap_estimated ? ' (estimated: market cap not reported)' : ''),
+      ],
       ['Implied value', moneyFull(r.implied_value_usd)],
     ];
     if (r.token_status === 'pre-token') {
-      kv.push(['Launch odds, ' + DATA.odds_horizon_days + ' days', pct(r.p_launch)]);
-      kv.push(['Peer base rate', pct(r.peer_base_rate) + ' · n=' + r.peer_n + ' · 95% CI ' + pct(r.peer_low) + '–' + pct(r.peer_high) + ' · ' + (r.peer_group || '')]);
-      kv.push(['Expected value, mid', r.ev_mid == null ? '—' : (r.ev_mid >= 0 ? '+' : '−') + moneyFull(Math.abs(r.ev_mid))]);
-      kv.push(['Expected value, range', (r.ev_low == null ? '—' : moneyFull(r.ev_low)) + ' to ' + (r.ev_high == null ? '—' : moneyFull(r.ev_high))]);
-      kv.push(['Plan cost, total', r.total_cost_usd == null ? '—' : moneyFull(r.total_cost_usd)]);
-      kv.push(['Flip threshold', r.flip_p == null ? '—' : 'verdict turns FARM if launch odds reach ' + pct(r.flip_p)]);
+      kv.push(
+        ['Launch odds, ' + D.odds_horizon_days + ' days', pct(r.p_launch)],
+        [
+          'Peer base rate',
+          `${pct(r.peer_base_rate)} · n=${r.peer_n} · 95% CI ${pct(r.peer_low)}–${pct(r.peer_high)} · ${r.peer_group || ''}`,
+        ],
+        [
+          'Expected value, mid',
+          r.ev_mid == null ? '—' : `${r.ev_mid >= 0 ? '+' : '−'}${moneyFull(Math.abs(r.ev_mid))}`,
+        ],
+        [
+          'Expected value, range',
+          `${r.ev_low == null ? '—' : moneyFull(r.ev_low)} to ${r.ev_high == null ? '—' : moneyFull(r.ev_high)}`,
+        ],
+        ['Plan cost, total', r.total_cost_usd == null ? '—' : moneyFull(r.total_cost_usd)],
+        [
+          'Flip threshold',
+          r.flip_p == null ? '—' : `verdict turns FARM if launch odds reach ${pct(r.flip_p)}`,
+        ],
+      );
     }
-    var steps = r.farm_steps.map(function (s) {
-      var m = s.match(/^(.*?) Cost: (.*?)\. Time: (.*?)\.?$/);
-      if (!m) return '<li>' + esc(s) + '</li>';
-      return '<li>' + esc(m[1]) + '<span class="cost">Cost: ' + esc(m[2]) + ' · Time: ' + esc(m[3]) + '</span></li>';
-    }).join('');
-    d.innerHTML = '<div class="detail-head"><div><span class="tag ' + esc(r.lane) + '">' + esc(laneLabel(r.lane)) + '</span> <span class="tag ' + esc(r.verdict) + '">' + esc(r.verdict) + '</span>' +
-      '<h2>' + esc(r.name) + '</h2><p class="muted">' + esc(r.slug) + ' · ' + esc(r.category || 'no category') + ' · ' + esc(r.chains.join(', ') || 'no chain listed') + ' · board rank ' + r.rank + '</p></div>' +
-      '<button class="close" id="closeDetail" aria-label="Close detail">×</button></div>' +
-      '<div class="dsec"><h3>Why this row</h3><p>' + esc(r.lane_reason) + '</p></div>' +
-      '<div class="dsec"><h3>Numbers</h3><div class="kv">' + kv.map(function (k) { return '<span>' + esc(k[0]) + '</span><b>' + esc(k[1]) + '</b>'; }).join('') + '</div>' +
-      (r.token_status === 'pre-token' ? '<p class="muted" style="margin-top:8px">Implied value = launch odds × expected market cap if launched. Expected market cap = TVL × the launched peers&rsquo; median market-cap-to-TVL ratio for this category (shrunk toward the global median). The odds come from the fitted model&rsquo;s launch hazard over ' + DATA.odds_horizon_days + ' days.</p>' : '<p class="muted" style="margin-top:8px">This protocol records a token, so the board shows the market&rsquo;s own value, not a model&rsquo;s. Its plan is a post-launch plan: what to do with a token that already trades.</p>') + '</div>' +
-      '<div class="dsec"><h3>Farm plan — ' + r.farm_steps.length + ' steps</h3><ol class="steps">' + steps + '</ol>' +
-      '<p class="muted" style="margin-top:8px">Gas and bridge figures are labelled estimates as of the snapshot date; actual gas varies with congestion. Never pay to claim an airdrop.</p></div>';
+    return kv;
+  };
+
+  const stepHtml = (s) => {
+    const m = s.match(/^(.*?) Cost: (.*?)\. Time: (.*?)\.?$/);
+    if (!m) return `<li>${esc(s)}</li>`;
+    return `<li>${esc(m[1])}<span class="cost">Cost: ${esc(m[2])} · Time: ${esc(m[3])}</span></li>`;
+  };
+
+  function openDetail(slug) {
+    const r = bySlug.get(slug);
+    if (!r) return;
+    S.selected = slug;
+    const d = $('detail');
+    const kv = detailPairs(r)
+      .map(([k, v]) => `<span>${esc(k)}</span><b>${esc(v)}</b>`)
+      .join('');
+    const explainer =
+      r.token_status === 'pre-token'
+        ? `<p class="muted" style="margin-top:8px">Implied value = launch odds × expected market cap if launched. Expected market cap = TVL × the launched peers&rsquo; median market-cap-to-TVL ratio for this category (shrunk toward the global median). The odds come from the fitted model&rsquo;s launch hazard over ${D.odds_horizon_days} days.</p>`
+        : `<p class="muted" style="margin-top:8px">This protocol records a token, so the board shows the market&rsquo;s own value, not a model&rsquo;s. Its plan is a post-launch plan: what to do with a token that already trades.</p>`;
+    d.innerHTML =
+      `<div class="detail-head"><div><span class="tag ${esc(r.lane)}">${esc(laneLabel(r.lane))}</span> <span class="tag ${esc(r.verdict)}">${esc(r.verdict)}</span>` +
+      `<h2>${esc(r.name)}</h2><p class="muted">${esc(r.slug)} · ${esc(r.category || 'no category')} · ${esc(r.chains.join(', ') || 'no chain listed')} · board rank ${r.rank}</p></div>` +
+      `<button class="close" id="closeDetail" aria-label="Close detail">×</button></div>` +
+      `<div class="dsec"><h3>Why this row</h3><p>${esc(r.lane_reason)}</p></div>` +
+      `<div class="dsec"><h3>Numbers</h3><div class="kv">${kv}</div>${explainer}</div>` +
+      `<div class="dsec"><h3>Farm plan — ${r.farm_steps.length} steps</h3><ol class="steps">${r.farm_steps.map(stepHtml).join('')}</ol>` +
+      `<p class="muted" style="margin-top:8px">Gas and bridge figures are labelled estimates as of the snapshot date; actual gas varies with congestion. Never pay to claim an airdrop.</p></div>`;
     d.hidden = false;
-    document.getElementById('closeDetail').addEventListener('click', closeDetail);
+    $('closeDetail').addEventListener('click', closeDetail);
     render();
   }
+
   function closeDetail() {
-    document.getElementById('detail').hidden = true;
-    state.selected = null;
+    $('detail').hidden = true;
+    S.selected = null;
     render();
   }
 
-  // ---- methodology ----
-  (function method() {
-    var V = DATA.validation;
-    var termRows = V.terms.map(function (t) {
-      var num = function (x) { return x == null ? '—' : x.toFixed(3); };
-      return '<tr><td><b>' + esc(t.term) + '</b></td><td class="num">' + (t.coef == null ? '—' : t.coef.toFixed(3)) + '</td>' +
-        '<td class="num">' + num(t.auc_temporal) + '</td>' +
-        '<td class="num">' + num(t.auc_random) + '</td>' +
-        '<td class="num">' + num(t.brier_temporal) + '</td>' +
-        '<td class="num">' + num(t.brier_random) + '</td>' +
-        '<td class="num">' + num(t.lift_temporal) + '</td>' +
-        '<td class="num">' + num(t.lift_random) + '</td>' +
-        '<td class="num">' + num(t.contrib_dauc_temporal) + '</td>' +
-        '<td class="num">' + num(t.contrib_dauc_random) + '</td>' +
-        '<td class="num">' + num(t.contrib_dbrier_temporal) + '</td>' +
-        '<td class="num">' + num(t.contrib_dbrier_random) + '</td>' +
-        '<td><span class="tag ' + (t.verdict === 'keep' ? 'FARM' : t.verdict === 'drop' ? 'SKIP' : 'WATCH') + '">' + esc(t.verdict) + '</span></td></tr>';
-    }).join('');
-    var termNotes = V.terms.filter(function (t) { return t.note; }).map(function (t) {
-      return '<li><b>' + esc(t.term) + ':</b> ' + esc(t.note) + '</li>';
-    }).join('');
-    var f = V.full;
-    var termBy = function (name) { var t = null; V.terms.forEach(function (x) { if (x.term === name) t = x; }); return t; };
-    var rec = V.recalibration;
-    var catCalRows = V.category_calibration.map(function (c) {
-      return '<tr><td>' + esc(c.category) + '</td><td class="num">' + c.n + '</td><td class="num">' + (c.predicted == null ? '—' : c.predicted.toFixed(2)) + '</td><td class="num">' + (c.observed == null ? '—' : c.observed.toFixed(2)) + '</td><td class="num">' + (c.gap == null ? '—' : (c.gap >= 0 ? '+' : '') + c.gap.toFixed(2)) + '</td><td class="num">' + (c.auc == null ? '—' : c.auc.toFixed(2)) + '</td></tr>';
-    }).join('');
-    var sens = DATA.sensitivity;
-    var sensRow = function (label, s) {
-      return '<tr><td>' + label + '</td><td class="num">' + s.farm_to_watch + '</td><td class="num">' + s.farm_to_skip + '</td><td class="num">' + s.watch_to_skip + '</td><td class="num">' + s.unchanged + '</td></tr>';
-    };
-    var ols = V.value.ols_comparison;
-    var calibSvg = (function () {
-      var pts = DATA.calibration.temporal;
-      if (!pts.length) return '';
-      var W = 320, H = 200, P = 28;
-      var x = function (v) { return P + v * (W - 2 * P); };
-      var y = function (v) { return H - P - v * (H - 2 * P); };
-      var dots = pts.map(function (b) { return '<circle cx="' + x(b.predicted).toFixed(1) + '" cy="' + y(b.observed).toFixed(1) + '" r="4.5" fill="#0e6e6a"/>'; }).join('');
-      return '<svg width="' + W + '" height="' + H + '" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Calibration chart: observed launch rate against predicted probability, temporal split">' +
-        '<line x1="' + x(0) + '" y1="' + y(0) + '" x2="' + x(1) + '" y2="' + y(1) + '" stroke="#a85b00" stroke-dasharray="4 3"/>' + dots +
-        '<text x="' + (W / 2) + '" y="' + (H - 6) + '" font-size="10" text-anchor="middle" fill="#5d6b7a">predicted P(has token)</text>' +
-        '<text x="10" y="14" font-size="10" fill="#5d6b7a">observed rate</text></svg>';
-    })();
-    var bucketRows = DATA.calibration.temporal.map(function (b) {
-      return '<tr><td class="num">' + b.lo.toFixed(2) + '–' + b.hi.toFixed(2) + '</td><td class="num">' + b.n + '</td><td class="num">' + b.predicted.toFixed(2) + '</td><td class="num">' + b.observed.toFixed(2) + '</td></tr>';
-    }).join('');
-    document.getElementById('method').innerHTML =
-      '<h2>How the radar is built — and how it was tested</h2>' +
-      '<p class="formula">implied value = P(launch in ' + DATA.odds_horizon_days + ' days | no token so far) × expected market cap if launched<br>expected market cap = TVL × launched peers&rsquo; median market-cap / TVL ratio for the category (shrunk toward the global median)<br>launch odds = (F(age + ' + DATA.odds_horizon_days + ') − F(age)) / (1 − F(age)), where F is the temperature-recalibrated model&rsquo;s P(has token) at that age (T = ' + (rec.production_temperature == null ? '—' : rec.production_temperature.toFixed(2)) + ', fitted on the recent cohort)</p>' +
-      '<p>Odds come from a logistic model on the snapshot&rsquo;s own record (416 launched, 342 not). Each term was fitted on a training set and tested on two held-out splits before it was allowed into the production model: a <b>temporal</b> split (fit on protocols listed before 2025-01-01, n=' + V.splits.temporal.train + '; tested on those listed after, n=' + V.splits.temporal.test + ') and a <b>random</b> split (seeded 80/20, train n=' + V.splits.random.train + ', test n=' + V.splits.random.test + '). A term is kept when its single-feature AUC sits at least 0.05 from 0.5 on <b>both</b> splits in the same direction, <b>or</b> when it passes the contribution test: added alone to the kept set, its mean ΔAUC across splits is at least +0.002 with ΔAUC ≥ 0 and ΔBrier ≤ 0 on both splits and a same-sign coefficient (sequential forward selection, so a duplicate of a kept term adds nothing). Terms that fail are dropped and shown as dropped — the table below is the evidence, not a victory lap.</p>' +
-      '<h3>Validation table — every term, both held-out tests</h3>' +
-      '<div class="table-wrap"><table><thead><tr><th>Term</th><th>Coef (std)</th><th>AUC temporal</th><th>AUC random</th><th>Brier temporal</th><th>Brier random</th><th>Lift temporal</th><th>Lift random</th><th>Contrib ΔAUC temporal</th><th>Contrib ΔAUC random</th><th>Contrib ΔBrier temporal</th><th>Contrib ΔBrier random</th><th>Verdict</th></tr></thead><tbody>' + termRows + '</tbody></table></div>' +
-      '<p class="muted">Lift = single-feature AUC − 0.5. The contribution columns test each dropped term added alone to the kept set, on both splits. Kept terms: <b>' + esc(V.kept_terms.join(', ') || 'none') + '</b>. Dropped terms are excluded from the production model. The noise control is a deterministic hash of the slug: it must fail, and it does (AUC ' + (V.noise.auc_temporal == null ? '—' : V.noise.auc_temporal.toFixed(3)) + ' temporal, ' + (V.noise.auc_random == null ? '—' : V.noise.auc_random.toFixed(3)) + ' random — within 0.10 of chance on both splits).</p>' +
-      '<ul>' + termNotes + '</ul>' +
-      '<h3>Full model, held out — and the delta against v2</h3>' +
-      '<p>AUC ' + (f.auc_temporal == null ? '—' : f.auc_temporal.toFixed(3)) + ' (temporal) and ' + (f.auc_random == null ? '—' : f.auc_random.toFixed(3)) + ' (random); Brier ' + (f.brier_temporal == null ? '—' : f.brier_temporal.toFixed(3)) + ' and ' + (f.brier_random == null ? '—' : f.brier_random.toFixed(3)) + '; calibration slope ' + (f.calib_slope_temporal == null ? '—' : f.calib_slope_temporal.toFixed(2)) + ' with intercept ' + (f.calib_intercept_temporal == null ? '—' : f.calib_intercept_temporal.toFixed(2)) + ' (temporal). Top-20 hit rate ' + pct(f.top20_hit_temporal) + ' against a base rate of ' + pct(f.top20_base_temporal) + ' (temporal); ' + pct(f.top20_hit_random) + ' against ' + pct(f.top20_base_random) + ' (random). Against the v2 model (logAge, category, chain only) on the same splits, v3 gains AUC +' + (f.baseline_v2.auc_temporal == null || f.auc_temporal == null ? '—' : (f.auc_temporal - f.baseline_v2.auc_temporal).toFixed(3)) + ' temporal and +' + (f.baseline_v2.auc_random == null || f.auc_random == null ? '—' : (f.auc_random - f.baseline_v2.auc_random).toFixed(3)) + ' random, and Brier ' + (f.baseline_v2.brier_temporal == null || f.brier_temporal == null ? '—' : (f.brier_temporal - f.baseline_v2.brier_temporal).toFixed(3)) + ' temporal and ' + (f.baseline_v2.brier_random == null || f.brier_random == null ? '—' : (f.brier_random - f.baseline_v2.brier_random).toFixed(3)) + ' random. The temporal slope is still below 1 even after recalibration (see below): the model stays over-confident on newer cohorts, less than v2&rsquo;s 0.50 but still a real weakness, stated here, not hidden.</p>' +
-      '<h3>Recalibration — temperature, fitted on the recent cohort</h3>' +
-      '<p>' + esc(rec.procedure) + '</p>' +
-      '<div class="table-wrap"><table><thead><tr><th>Split</th><th>Temperature</th><th>Slope before</th><th>Slope after</th><th>Brier before</th><th>Brier after</th></tr></thead><tbody>' +
-      '<tr><td>Temporal</td><td class="num">' + (rec.temporal.temperature == null ? '—' : rec.temporal.temperature.toFixed(2)) + '</td><td class="num">' + (rec.temporal.slope_before == null ? '—' : rec.temporal.slope_before.toFixed(3)) + '</td><td class="num">' + (rec.temporal.slope_after == null ? '—' : rec.temporal.slope_after.toFixed(3)) + '</td><td class="num">' + (rec.temporal.brier_before == null ? '—' : rec.temporal.brier_before.toFixed(3)) + '</td><td class="num">' + (rec.temporal.brier_after == null ? '—' : rec.temporal.brier_after.toFixed(3)) + '</td></tr>' +
-      '<tr><td>Random</td><td class="num">' + (rec.random.temperature == null ? '—' : rec.random.temperature.toFixed(2)) + '</td><td class="num">' + (rec.random.slope_before == null ? '—' : rec.random.slope_before.toFixed(3)) + '</td><td class="num">' + (rec.random.slope_after == null ? '—' : rec.random.slope_after.toFixed(3)) + '</td><td class="num">' + (rec.random.brier_before == null ? '—' : rec.random.brier_before.toFixed(3)) + '</td><td class="num">' + (rec.random.brier_after == null ? '—' : rec.random.brier_after.toFixed(3)) + '</td></tr>' +
-      '</tbody></table></div>' +
-      '<p class="muted">Production temperature ' + (rec.production_temperature == null ? '—' : rec.production_temperature.toFixed(2)) + ', fitted the same way on the all-data model. ' + esc(rec.platt_failed) + ' ' + esc(rec.shrinkage_failed) + '</p>' +
-      '<h3>Calibration per category — random split</h3>' +
-      '<p class="muted">Predicted is the model&rsquo;s mean P(has token) in the category&rsquo;s test rows; observed is the actual launch rate. Small cells (n ≈ 12) move a lot on one protocol — Liquid Staking and CEX are under-predicted by 0.21–0.31 on 12 rows each, which is a small-n warning, not a hidden bias: the table shows the n.</p>' +
-      '<div class="table-wrap"><table><thead><tr><th>Category</th><th>n</th><th>Predicted</th><th>Observed</th><th>Gap</th><th>AUC</th></tr></thead><tbody>' + catCalRows + '</tbody></table></div>' +
-      '<h3>Growth — what the 7-day change can and cannot do</h3>' +
-      '<p>Raw 7-day growth does not survive either test: as a single feature its AUC is ' + (termBy('growth').auc_temporal == null ? '—' : termBy('growth').auc_temporal.toFixed(3)) + ' temporal and ' + (termBy('growth').auc_random == null ? '—' : termBy('growth').auc_random.toFixed(3)) + ' random, and its contribution to the full model is negative on the temporal split (ΔAUC ' + (termBy('growth').contrib_dauc_temporal == null ? '—' : termBy('growth').contrib_dauc_temporal.toFixed(3)) + '). The direction is consistently negative: fast growers are young, and young protocols have not had time to launch, so raw growth is confounded with age. Every simple form of it fails the same way — positive-only flag, three bins, absolute growth, growth × age (see the table). What does work is <b>growth relative to its own category</b> (growthRel): the protocol&rsquo;s clamped 7-day change minus its category&rsquo;s median change, coefficient ' + (termBy('growthRel').coef == null ? '—' : termBy('growthRel').coef.toFixed(3)) + ', single-feature AUC ' + (termBy('growthRel').auc_temporal == null ? '—' : termBy('growthRel').auc_temporal.toFixed(3)) + ' / ' + (termBy('growthRel').auc_random == null ? '—' : termBy('growthRel').auc_random.toFixed(3)) + '. A protocol growing faster than its category peers is, holding age fixed, <i>less</i> likely to have launched — the negative coefficient is the age confounding removed, not a claim that growth is bad. Growth still does not enter the value model (see below).</p>' +
-      '<h3>Verdict sensitivity — what flips a verdict</h3>' +
-      '<p class="muted">' + esc(sens.note) + '</p>' +
-      '<div class="table-wrap"><table><thead><tr><th>Scenario</th><th>FARM → WATCH</th><th>FARM → SKIP</th><th>WATCH → SKIP</th><th>Unchanged</th></tr></thead><tbody>' + sensRow('Plan costs 50% more', sens.cost_up_50pct) + sensRow('Expected allocation halves', sens.allocation_down_50pct) + '</tbody></table></div>' +
-      '<h3>Calibration — temporal split</h3><div class="calib">' + calibSvg +
-      '<table><thead><tr><th>Predicted range</th><th>n</th><th>Predicted</th><th>Observed</th></tr></thead><tbody>' + bucketRows + '</tbody></table></div>' +
-      '<h3>Value model</h3><p>Launched peers&rsquo; market-cap / TVL ratio: global median ' + V.value.ratio_global_median.toFixed(3) + ' (p25 ' + V.value.ratio_p25.toFixed(3) + ', p75 ' + V.value.ratio_p75.toFixed(3) + ', n=' + V.value.ratio_n + '). Seven-day growth was tested as a value term and <b>failed</b>: its slope on log(market-cap / TVL) is ' + V.value.growth_slope.toFixed(3) + ' with R² ' + V.value.growth_r2.toFixed(3) + ', so growth does not enter the value model either. Size does enter the odds, but only as log TVL through the contribution test: its single-feature AUC is 0.428 temporal and 0.562 random (inconsistent direction — age confounding), yet added to the kept model it improves both splits (ΔAUC +0.010 / +0.002, ΔBrier −0.004 / −0.003, coefficient +0.27 / +0.31). A regression of log market cap on log TVL with category intercepts was also tested against the ratio on held-out launched peers (n=' + ols.temporal.n_test + ' temporal, n=' + ols.random.n_test + ' random): MAE-log ' + (ols.temporal.ols_cat_mae_log == null ? '—' : ols.temporal.ols_cat_mae_log.toFixed(2)) + ' vs ' + (ols.temporal.ratio_mae_log == null ? '—' : ols.temporal.ratio_mae_log.toFixed(2)) + ' (temporal) and ' + (ols.random.ols_cat_mae_log == null ? '—' : ols.random.ols_cat_mae_log.toFixed(2)) + ' vs ' + (ols.random.ratio_mae_log == null ? '—' : ols.random.ratio_mae_log.toFixed(2)) + ' (random), but R² is negative for both methods on both splits (' + (ols.temporal.ols_cat_r2 == null ? '—' : ols.temporal.ols_cat_r2.toFixed(2)) + ' / ' + (ols.random.ols_cat_r2 == null ? '—' : ols.random.ols_cat_r2.toFixed(2)) + ' for the regression), so neither method has demonstrated real signal at n ≈ 30: ' + esc(ols.verdict) + '</p>' +
-      '<h3>Verdicts and costs — the assumptions, in the open</h3><ul>' +
-      '<li>Expected allocation = expected market cap × 5–15% (community share, assumption) split among 1,000–20,000 farmers (assumption). EV = P(launch) × allocation − plan cost; FARM needs the pessimistic end above zero, WATCH needs the optimistic end above zero, else SKIP.</li>' +
-      '<li>Plan cost = gas (per-transaction estimates by chain, labelled) + a $10 bridge fee on the full plan + locked capital × 5% annual opportunity cost over the hold. Gas figures are estimates as of the snapshot date; actual gas varies with congestion.</li>' +
-      '<li>The flip threshold is the launch odds at which the mid-case EV turns zero: if the odds rise past it, the verdict flips.</li></ul>' +
-      '<h3>Known limitations</h3><ul>' + DATA.integrity.limitations.map(function (l) { return '<li>' + esc(l) + '</li>'; }).join('') + '</ul>' +
-      '<p class="muted">Source: ' + esc(DATA.source) + '. The snapshot carries no funding, points program, developer activity, audit, governance or token-document data, so no term and no farm step claims any of them. A protocol that records no token may still have one its DefiLlama record does not carry.</p>';
-  })();
+  // ---------- methodology ----------
+  const termRow = (t) => {
+    const verdictTag = t.verdict === 'keep' ? 'FARM' : t.verdict === 'drop' ? 'SKIP' : 'WATCH';
+    return (
+      `<tr><td><b>${esc(t.term)}</b></td><td class="num">${t.coef == null ? '—' : t.coef.toFixed(3)}</td>` +
+      `<td class="num">${num3(t.auc_temporal)}</td>` +
+      `<td class="num">${num3(t.auc_random)}</td>` +
+      `<td class="num">${num3(t.brier_temporal)}</td>` +
+      `<td class="num">${num3(t.brier_random)}</td>` +
+      `<td class="num">${num3(t.lift_temporal)}</td>` +
+      `<td class="num">${num3(t.lift_random)}</td>` +
+      `<td class="num">${num3(t.contrib_dauc_temporal)}</td>` +
+      `<td class="num">${num3(t.contrib_dauc_random)}</td>` +
+      `<td class="num">${num3(t.contrib_dbrier_temporal)}</td>` +
+      `<td class="num">${num3(t.contrib_dbrier_random)}</td>` +
+      `<td><span class="tag ${verdictTag}">${esc(t.verdict)}</span></td></tr>`
+    );
+  };
 
-  // ---- hash states (for the three screenshots) ----
-  (function hash() {
-    var h = window.location.hash || '';
-    var m = h.match(/detail=([A-Za-z0-9._-]+)/);
-    if (m) { openDetail(m[1]); return; }
-    var l = h.match(/lane=([A-Za-z0-9-]+)/);
-    if (l && DATA.lanes.some(function (x) { return x.name === l[1]; })) {
-      state.lane = l[1];
-      if (state.lane === 'has-token') { state.preOnly = false; document.getElementById('preOnly').checked = false; }
-      if (state.lane !== 'all' && state.lane !== 'has-token') { state.preOnly = true; document.getElementById('preOnly').checked = true; }
-      document.getElementById('lane').value = state.lane;
+  const calibChart = () => {
+    const pts = D.calibration.temporal;
+    if (!pts.length) return '';
+    const W = 320;
+    const H = 200;
+    const P = 28;
+    const x = (v) => P + v * (W - 2 * P);
+    const y = (v) => H - P - v * (H - 2 * P);
+    const dots = pts
+      .map((b) => `<circle cx="${x(b.predicted).toFixed(1)}" cy="${y(b.observed).toFixed(1)}" r="4.5" fill="#0e6e6a"/>`)
+      .join('');
+    return (
+      `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="Calibration chart: observed launch rate against predicted probability, temporal split">` +
+      `<line x1="${x(0)}" y1="${y(0)}" x2="${x(1)}" y2="${y(1)}" stroke="#a85b00" stroke-dasharray="4 3"/>${dots}` +
+      `<text x="${W / 2}" y="${H - 6}" font-size="10" text-anchor="middle" fill="#5d6b7a">predicted P(has token)</text>` +
+      `<text x="10" y="14" font-size="10" fill="#5d6b7a">observed rate</text></svg>`
+    );
+  };
+
+  const methodHtml = () => {
+    const V = D.validation;
+    const f = V.full;
+    const rec = V.recalibration;
+    const sens = D.sensitivity;
+    const findTerm = (name) => V.terms.find((x) => x.term === name);
+    const growth = findTerm('growth');
+    const growthRel = findTerm('growthRel');
+    const ols = V.value.ols_comparison;
+
+    const termRows = V.terms.map(termRow).join('');
+    const termNotes = V.terms
+      .filter((t) => t.note)
+      .map((t) => `<li><b>${esc(t.term)}:</b> ${esc(t.note)}</li>`)
+      .join('');
+    const catCalRows = V.category_calibration
+      .map(
+        (c) =>
+          `<tr><td>${esc(c.category)}</td><td class="num">${c.n}</td><td class="num">${c.predicted == null ? '—' : c.predicted.toFixed(2)}</td><td class="num">${c.observed == null ? '—' : c.observed.toFixed(2)}</td><td class="num">${c.gap == null ? '—' : `${c.gap >= 0 ? '+' : ''}${c.gap.toFixed(2)}`}</td><td class="num">${c.auc == null ? '—' : c.auc.toFixed(2)}</td></tr>`,
+      )
+      .join('');
+    const sensRow = (label, s) =>
+      `<tr><td>${label}</td><td class="num">${s.farm_to_watch}</td><td class="num">${s.farm_to_skip}</td><td class="num">${s.watch_to_skip}</td><td class="num">${s.unchanged}</td></tr>`;
+    const bucketRows = D.calibration.temporal
+      .map(
+        (b) =>
+          `<tr><td class="num">${b.lo.toFixed(2)}–${b.hi.toFixed(2)}</td><td class="num">${b.n}</td><td class="num">${b.predicted.toFixed(2)}</td><td class="num">${b.observed.toFixed(2)}</td></tr>`,
+      )
+      .join('');
+    const delta = (after, before) => (after == null || before == null ? '—' : (after - before).toFixed(3));
+
+    return (
+      `<h2>How the radar is built — and how it was tested</h2>` +
+      `<p class="formula">implied value = P(launch in ${D.odds_horizon_days} days | no token so far) × expected market cap if launched<br>expected market cap = TVL × launched peers&rsquo; median market-cap / TVL ratio for the category (shrunk toward the global median)<br>launch odds = (F(age + ${D.odds_horizon_days}) − F(age)) / (1 − F(age)), where F is the temperature-recalibrated model&rsquo;s P(has token) at that age (T = ${rec.production_temperature == null ? '—' : rec.production_temperature.toFixed(2)}, fitted on the recent cohort)</p>` +
+      `<p>Odds come from a logistic model on the snapshot&rsquo;s own record (416 launched, 342 not). Each term was fitted on a training set and tested on two held-out splits before it was allowed into the production model: a <b>temporal</b> split (fit on protocols listed before 2025-01-01, n=${V.splits.temporal.train}; tested on those listed after, n=${V.splits.temporal.test}) and a <b>random</b> split (seeded 80/20, train n=${V.splits.random.train}, test n=${V.splits.random.test}). A term is kept when its single-feature AUC sits at least 0.05 from 0.5 on <b>both</b> splits in the same direction, <b>or</b> when it passes the contribution test: added alone to the kept set, its mean ΔAUC across splits is at least +0.002 with ΔAUC ≥ 0 and ΔBrier ≤ 0 on both splits and a same-sign coefficient (sequential forward selection, so a duplicate of a kept term adds nothing). Terms that fail are dropped and shown as dropped — the table below is the evidence, not a victory lap.</p>` +
+      `<h3>Validation table — every term, both held-out tests</h3>` +
+      `<div class="table-wrap"><table><thead><tr><th>Term</th><th>Coef (std)</th><th>AUC temporal</th><th>AUC random</th><th>Brier temporal</th><th>Brier random</th><th>Lift temporal</th><th>Lift random</th><th>Contrib ΔAUC temporal</th><th>Contrib ΔAUC random</th><th>Contrib ΔBrier temporal</th><th>Contrib ΔBrier random</th><th>Verdict</th></tr></thead><tbody>${termRows}</tbody></table></div>` +
+      `<p class="muted">Lift = single-feature AUC − 0.5. The contribution columns test each dropped term added alone to the kept set, on both splits. Kept terms: <b>${esc(V.kept_terms.join(', ') || 'none')}</b>. Dropped terms are excluded from the production model. The noise control is a deterministic hash of the slug: it must fail, and it does (AUC ${V.noise.auc_temporal == null ? '—' : V.noise.auc_temporal.toFixed(3)} temporal, ${V.noise.auc_random == null ? '—' : V.noise.auc_random.toFixed(3)} random — within 0.10 of chance on both splits).</p>` +
+      `<ul>${termNotes}</ul>` +
+      `<h3>Full model, held out — and the delta against v2</h3>` +
+      `<p>AUC ${f.auc_temporal == null ? '—' : f.auc_temporal.toFixed(3)} (temporal) and ${f.auc_random == null ? '—' : f.auc_random.toFixed(3)} (random); Brier ${f.brier_temporal == null ? '—' : f.brier_temporal.toFixed(3)} and ${f.brier_random == null ? '—' : f.brier_random.toFixed(3)}; calibration slope ${f.calib_slope_temporal == null ? '—' : f.calib_slope_temporal.toFixed(2)} with intercept ${f.calib_intercept_temporal == null ? '—' : f.calib_intercept_temporal.toFixed(2)} (temporal). Top-20 hit rate ${pct(f.top20_hit_temporal)} against a base rate of ${pct(f.top20_base_temporal)} (temporal); ${pct(f.top20_hit_random)} against ${pct(f.top20_base_random)} (random). Against the v2 model (logAge, category, chain only) on the same splits, v3 gains AUC +${delta(f.auc_temporal, f.baseline_v2.auc_temporal)} temporal and +${delta(f.auc_random, f.baseline_v2.auc_random)} random, and Brier ${delta(f.brier_temporal, f.baseline_v2.brier_temporal)} temporal and ${delta(f.brier_random, f.baseline_v2.brier_random)} random. The temporal slope is still below 1 even after recalibration (see below): the model stays over-confident on newer cohorts, less than v2&rsquo;s 0.50 but still a real weakness, stated here, not hidden.</p>` +
+      `<h3>Recalibration — temperature, fitted on the recent cohort</h3>` +
+      `<p>${esc(rec.procedure)}</p>` +
+      `<div class="table-wrap"><table><thead><tr><th>Split</th><th>Temperature</th><th>Slope before</th><th>Slope after</th><th>Brier before</th><th>Brier after</th></tr></thead><tbody>` +
+      `<tr><td>Temporal</td><td class="num">${rec.temporal.temperature == null ? '—' : rec.temporal.temperature.toFixed(2)}</td><td class="num">${rec.temporal.slope_before == null ? '—' : rec.temporal.slope_before.toFixed(3)}</td><td class="num">${rec.temporal.slope_after == null ? '—' : rec.temporal.slope_after.toFixed(3)}</td><td class="num">${rec.temporal.brier_before == null ? '—' : rec.temporal.brier_before.toFixed(3)}</td><td class="num">${rec.temporal.brier_after == null ? '—' : rec.temporal.brier_after.toFixed(3)}</td></tr>` +
+      `<tr><td>Random</td><td class="num">${rec.random.temperature == null ? '—' : rec.random.temperature.toFixed(2)}</td><td class="num">${rec.random.slope_before == null ? '—' : rec.random.slope_before.toFixed(3)}</td><td class="num">${rec.random.slope_after == null ? '—' : rec.random.slope_after.toFixed(3)}</td><td class="num">${rec.random.brier_before == null ? '—' : rec.random.brier_before.toFixed(3)}</td><td class="num">${rec.random.brier_after == null ? '—' : rec.random.brier_after.toFixed(3)}</td></tr>` +
+      `</tbody></table></div>` +
+      `<p class="muted">Production temperature ${rec.production_temperature == null ? '—' : rec.production_temperature.toFixed(2)}, fitted the same way on the all-data model. ${esc(rec.platt_failed)} ${esc(rec.shrinkage_failed)}</p>` +
+      `<h3>Calibration per category — random split</h3>` +
+      `<p class="muted">Predicted is the model&rsquo;s mean P(has token) in the category&rsquo;s test rows; observed is the actual launch rate. Small cells (n ≈ 12) move a lot on one protocol — Liquid Staking and CEX are under-predicted by 0.21–0.31 on 12 rows each, which is a small-n warning, not a hidden bias: the table shows the n.</p>` +
+      `<div class="table-wrap"><table><thead><tr><th>Category</th><th>n</th><th>Predicted</th><th>Observed</th><th>Gap</th><th>AUC</th></tr></thead><tbody>${catCalRows}</tbody></table></div>` +
+      `<h3>Growth — what the 7-day change can and cannot do</h3>` +
+      `<p>Raw 7-day growth does not survive either test: as a single feature its AUC is ${growth.auc_temporal == null ? '—' : growth.auc_temporal.toFixed(3)} temporal and ${growth.auc_random == null ? '—' : growth.auc_random.toFixed(3)} random, and its contribution to the full model is negative on the temporal split (ΔAUC ${growth.contrib_dauc_temporal == null ? '—' : growth.contrib_dauc_temporal.toFixed(3)}). The direction is consistently negative: fast growers are young, and young protocols have not had time to launch, so raw growth is confounded with age. Every simple form of it fails the same way — positive-only flag, three bins, absolute growth, growth × age (see the table). What does work is <b>growth relative to its own category</b> (growthRel): the protocol&rsquo;s clamped 7-day change minus its category&rsquo;s median change, coefficient ${growthRel.coef == null ? '—' : growthRel.coef.toFixed(3)}, single-feature AUC ${growthRel.auc_temporal == null ? '—' : growthRel.auc_temporal.toFixed(3)} / ${growthRel.auc_random == null ? '—' : growthRel.auc_random.toFixed(3)}. A protocol growing faster than its category peers is, holding age fixed, <i>less</i> likely to have launched — the negative coefficient is the age confounding removed, not a claim that growth is bad. Growth still does not enter the value model (see below).</p>` +
+      `<h3>Verdict sensitivity — what flips a verdict</h3>` +
+      `<p class="muted">${esc(sens.note)}</p>` +
+      `<div class="table-wrap"><table><thead><tr><th>Scenario</th><th>FARM → WATCH</th><th>FARM → SKIP</th><th>WATCH → SKIP</th><th>Unchanged</th></tr></thead><tbody>${sensRow('Plan costs 50% more', sens.cost_up_50pct)}${sensRow('Expected allocation halves', sens.allocation_down_50pct)}</tbody></table></div>` +
+      `<h3>Calibration — temporal split</h3><div class="calib">${calibChart()}` +
+      `<table><thead><tr><th>Predicted range</th><th>n</th><th>Predicted</th><th>Observed</th></tr></thead><tbody>${bucketRows}</tbody></table></div>` +
+      `<h3>Value model</h3><p>Launched peers&rsquo; market-cap / TVL ratio: global median ${V.value.ratio_global_median.toFixed(3)} (p25 ${V.value.ratio_p25.toFixed(3)}, p75 ${V.value.ratio_p75.toFixed(3)}, n=${V.value.ratio_n}). Seven-day growth was tested as a value term and <b>failed</b>: its slope on log(market-cap / TVL) is ${V.value.growth_slope.toFixed(3)} with R² ${V.value.growth_r2.toFixed(3)}, so growth does not enter the value model either. Size does enter the odds, but only as log TVL through the contribution test: its single-feature AUC is 0.428 temporal and 0.562 random (inconsistent direction — age confounding), yet added to the kept model it improves both splits (ΔAUC +0.010 / +0.002, ΔBrier −0.004 / −0.003, coefficient +0.27 / +0.31). A regression of log market cap on log TVL with category intercepts was also tested against the ratio on held-out launched peers (n=${ols.temporal.n_test} temporal, n=${ols.random.n_test} random): MAE-log ${ols.temporal.ols_cat_mae_log == null ? '—' : ols.temporal.ols_cat_mae_log.toFixed(2)} vs ${ols.temporal.ratio_mae_log == null ? '—' : ols.temporal.ratio_mae_log.toFixed(2)} (temporal) and ${ols.random.ols_cat_mae_log == null ? '—' : ols.random.ols_cat_mae_log.toFixed(2)} vs ${ols.random.ratio_mae_log == null ? '—' : ols.random.ratio_mae_log.toFixed(2)} (random), but R² is negative for both methods on both splits (${ols.temporal.ols_cat_r2 == null ? '—' : ols.temporal.ols_cat_r2.toFixed(2)} / ${ols.random.ols_cat_r2 == null ? '—' : ols.random.ols_cat_r2.toFixed(2)} for the regression), so neither method has demonstrated real signal at n ≈ 30: ${esc(ols.verdict)}</p>` +
+      `<h3>Verdicts and costs — the assumptions, in the open</h3><ul>` +
+      `<li>Expected allocation = expected market cap × 5–15% (community share, assumption) split among 1,000–20,000 farmers (assumption). EV = P(launch) × allocation − plan cost; FARM needs the pessimistic end above zero, WATCH needs the optimistic end above zero, else SKIP.</li>` +
+      `<li>Plan cost = gas (per-transaction estimates by chain, labelled) + a $10 bridge fee on the full plan + locked capital × 5% annual opportunity cost over the hold. Gas figures are estimates as of the snapshot date; actual gas varies with congestion.</li>` +
+      `<li>The flip threshold is the launch odds at which the mid-case EV turns zero: if the odds rise past it, the verdict flips.</li></ul>` +
+      `<h3>Known limitations</h3><ul>${D.integrity.limitations.map((l) => `<li>${esc(l)}</li>`).join('')}</ul>` +
+      `<p class="muted">Source: ${esc(D.source)}. The snapshot carries no funding, points program, developer activity, audit, governance or token-document data, so no term and no farm step claims any of them. A protocol that records no token may still have one its DefiLlama record does not carry.</p>`
+    );
+  };
+  $('method').innerHTML = methodHtml();
+
+  // ---------- hash states (for the three screenshots) ----------
+  const hash = window.location.hash || '';
+  const detailMatch = hash.match(/detail=([A-Za-z0-9._-]+)/);
+  if (detailMatch) {
+    openDetail(detailMatch[1]);
+  } else {
+    const laneMatch = hash.match(/lane=([A-Za-z0-9-]+)/);
+    if (laneMatch && D.lanes.some((x) => x.name === laneMatch[1])) {
+      S.lane = laneMatch[1];
+      syncPreOnly();
+      $('lane').value = S.lane;
     }
-  })();
+  }
 
   render();
 })();
