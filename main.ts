@@ -1,7 +1,7 @@
-// Token Radar v2 (Node 22, standard library only).
+// Token Radar v3 (Node 22, standard library only).
 //
 // The program reads the sealed snapshot from /input/snapshot.json (or --input <file|dir>), fits
-// the radar-2 model in lib/model.ts (every term validated on two held-out splits before it is
+// the radar-3 model in lib/model.ts (every term validated on two held-out splits before it is
 // allowed in), writes the ranked board of all 758 protocols to /output/board.json, and copies
 // this repository's dashboard/ and screenshots/ to /output. Last, it writes /output/dossier.json,
 // the summary the judge reads, with the vendored make.fun library.
@@ -90,9 +90,9 @@ writeFileSync(join(out, 'dossier.json'), buildDossier(out, { text_max_bytes: TEX
 const lanes = radar.lanes.map((l) => `${l.name}=${l.count}`).join(' ');
 const verdicts = ['FARM', 'WATCH', 'SKIP', 'LAUNCHED'].map((v) => `${v}=${board.filter((r) => r.verdict === v).length}`).join(' ');
 process.stdout.write(
-  `token radar v2: ${snapshot.protocols.length} protocols, ${snapshot.watchlist.length} on the watchlist, ${board.length} rows scored\n` +
-    `token radar v2: lanes ${lanes}\n` +
-    `token radar v2: verdicts ${verdicts}\n` +
-    `token radar v2: kept terms ${radar.validation.kept_terms.join(', ')}; full AUC temporal ${radar.validation.full.auc_temporal} random ${radar.validation.full.auc_random}; noise control ${radar.validation.noise.control_ok ? 'fails as required' : 'SUSPECT'}\n` +
-    `token radar v2: wrote ${join(out, 'board.json')}, ${join(out, 'data.js')}, ${join(out, 'dashboard')} (3 files), ${join(out, 'screenshots')} (${shots.length} images) and ${join(out, 'dossier.json')}\n`,
+  `token radar v3: ${snapshot.protocols.length} protocols, ${snapshot.watchlist.length} on the watchlist, ${board.length} rows scored\n` +
+    `token radar v3: lanes ${lanes}\n` +
+    `token radar v3: verdicts ${verdicts}\n` +
+    `token radar v3: kept terms ${radar.validation.kept_terms.join(', ')}; full AUC temporal ${radar.validation.full.auc_temporal} random ${radar.validation.full.auc_random}; noise control ${radar.validation.noise.control_ok ? 'fails as required' : 'SUSPECT'}\n` +
+    `token radar v3: wrote ${join(out, 'board.json')}, ${join(out, 'data.js')}, ${join(out, 'dashboard')} (3 files), ${join(out, 'screenshots')} (${shots.length} images) and ${join(out, 'dossier.json')}\n`,
 );
